@@ -1,0 +1,30 @@
+import { AuthRateGuard } from './auth-rate.guard.js';
+import { Module } from '@nestjs/common';
+import { DatabaseModule } from '../database.module.js';
+import { AuthController } from './auth.controller.js';
+import { AuthGuard } from './auth.guard.js';
+import { AuthService } from './auth.service.js';
+import { MailService } from './mail.service.js';
+import { OAuthService } from './oauth.service.js';
+import { OtpService } from './otp.service.js';
+import { PasswordService } from './password.service.js';
+import { SessionService } from './session.service.js';
+import { TokenService } from './token.service.js';
+
+@Module({
+  imports: [DatabaseModule],
+  controllers: [AuthController],
+  providers: [
+    AuthService,
+    AuthGuard,
+    AuthRateGuard,
+    MailService,
+    OAuthService,
+    OtpService,
+    PasswordService,
+    SessionService,
+    TokenService,
+  ],
+  exports: [AuthGuard, SessionService, TokenService],
+})
+export class AuthModule {}

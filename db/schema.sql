@@ -18,14 +18,40 @@ $$;
 CREATE OR REPLACE TRIGGER product_updated BEFORE UPDATE ON products
 FOR EACH ROW EXECUTE FUNCTION touch_product();
 
+DO $$
+BEGIN
+  CREATE TYPE auth_provider AS ENUM ('email', 'github', 'microsoft', 'google');
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END;
+$$;
+
+DO $$
+BEGIN
+  CREATE TYPE auth_method AS ENUM ('password', 'otp', 'github', 'microsoft', 'google');
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END;
+$$;
+
+DO $$
+BEGIN
+  CREATE TYPE otp_purpose AS ENUM ('email_verification', 'login', 'password_reset');
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+END;
+$$;
+
 CREATE TABLE IF NOT EXISTS users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email text NOT NULL,
   password_hash text,
   email_verified_at timestamptz,
-  timezone text,
-  country_code text,
-  city text,
+  timezone text NOT NULL DEFAULT 'UTC',
+  operating_system text NOT NULL DEFAULT 'Unknown',
+  browser text NOT NULL DEFAULT 'Unknown',
+  registration_method auth_method NOT NULL DEFAULT 'password',
+  registration_provider auth_provider NOT NULL DEFAULT 'email',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT users_email_key UNIQUE (email),
@@ -34,12 +60,37 @@ CREATE TABLE IF NOT EXISTS users (
   CONSTRAINT users_password_hash_not_blank
     CHECK (password_hash IS NULL OR btrim(password_hash) <> ''),
   CONSTRAINT users_timezone_not_blank
-    CHECK (timezone IS NULL OR btrim(timezone) <> ''),
-  CONSTRAINT users_country_code_format
-    CHECK (country_code IS NULL OR country_code ~ '^[A-Z]{2}$'),
-  CONSTRAINT users_city_not_blank
-    CHECK (city IS NULL OR btrim(city) <> '')
+    CHECK (btrim(timezone) <> ''),
+  CONSTRAINT users_operating_system_not_blank
+    CHECK (btrim(operating_system) <> ''),
+  CONSTRAINT users_browser_not_blank
+    CHECK (btrim(browser) <> '')
 );
+
+ALTER TABLE users DROP COLUMN IF EXISTS country_code;
+ALTER TABLE users DROP COLUMN IF EXISTS city;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone text;
+ALTER TABLE users ALTER COLUMN timezone SET DEFAULT 'UTC';
+UPDATE users SET timezone = 'UTC' WHERE timezone IS NULL;
+ALTER TABLE users ALTER COLUMN timezone SET NOT NULL;
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS operating_system text NOT NULL DEFAULT 'Unknown';
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS browser text NOT NULL DEFAULT 'Unknown';
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS registration_method auth_method NOT NULL DEFAULT 'password';
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS registration_provider auth_provider NOT NULL DEFAULT 'email';
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_timezone_not_blank;
+ALTER TABLE users
+  ADD CONSTRAINT users_timezone_not_blank CHECK (btrim(timezone) <> '');
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_operating_system_not_blank;
+ALTER TABLE users
+  ADD CONSTRAINT users_operating_system_not_blank
+  CHECK (btrim(operating_system) <> '');
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_browser_not_blank;
+ALTER TABLE users
+  ADD CONSTRAINT users_browser_not_blank CHECK (btrim(browser) <> '');
 
 CREATE OR REPLACE FUNCTION touch_user() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -50,30 +101,6 @@ $$;
 
 CREATE OR REPLACE TRIGGER user_updated BEFORE UPDATE ON users
 FOR EACH ROW EXECUTE FUNCTION touch_user();
-
-DO $$
-BEGIN
-  CREATE TYPE auth_provider AS ENUM ('github', 'microsoft');
-EXCEPTION
-  WHEN duplicate_object THEN NULL;
-END;
-$$;
-
-DO $$
-BEGIN
-  CREATE TYPE auth_method AS ENUM ('password', 'otp', 'github', 'microsoft');
-EXCEPTION
-  WHEN duplicate_object THEN NULL;
-END;
-$$;
-
-DO $$
-BEGIN
-  CREATE TYPE otp_purpose AS ENUM ('email_verification', 'login');
-EXCEPTION
-  WHEN duplicate_object THEN NULL;
-END;
-$$;
 
 CREATE TABLE IF NOT EXISTS auth_identities (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -96,8 +123,8 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
   auth_method auth_method NOT NULL,
   device_name text,
   ip_address inet,
-  country_code text,
-  city text,
+  operating_system text NOT NULL DEFAULT 'Unknown',
+  browser text NOT NULL DEFAULT 'Unknown',
   created_at timestamptz NOT NULL DEFAULT now(),
   last_seen_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL,
@@ -107,10 +134,10 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     CHECK (btrim(refresh_token_hash) <> ''),
   CONSTRAINT auth_sessions_device_name_not_blank
     CHECK (device_name IS NULL OR btrim(device_name) <> ''),
-  CONSTRAINT auth_sessions_country_code_format
-    CHECK (country_code IS NULL OR country_code ~ '^[A-Z]{2}$'),
-  CONSTRAINT auth_sessions_city_not_blank
-    CHECK (city IS NULL OR btrim(city) <> ''),
+  CONSTRAINT auth_sessions_operating_system_not_blank
+    CHECK (btrim(operating_system) <> ''),
+  CONSTRAINT auth_sessions_browser_not_blank
+    CHECK (btrim(browser) <> ''),
   CONSTRAINT auth_sessions_last_seen_check
     CHECK (last_seen_at >= created_at),
   CONSTRAINT auth_sessions_expiry_check
@@ -126,6 +153,23 @@ CREATE INDEX IF NOT EXISTS auth_sessions_user_idx
 CREATE INDEX IF NOT EXISTS auth_sessions_expiry_idx
   ON auth_sessions (expires_at)
   WHERE revoked_at IS NULL;
+
+ALTER TABLE auth_sessions DROP COLUMN IF EXISTS country_code;
+ALTER TABLE auth_sessions DROP COLUMN IF EXISTS city;
+ALTER TABLE auth_sessions
+  ADD COLUMN IF NOT EXISTS operating_system text NOT NULL DEFAULT 'Unknown';
+ALTER TABLE auth_sessions
+  ADD COLUMN IF NOT EXISTS browser text NOT NULL DEFAULT 'Unknown';
+ALTER TABLE auth_sessions
+  DROP CONSTRAINT IF EXISTS auth_sessions_operating_system_not_blank;
+ALTER TABLE auth_sessions
+  ADD CONSTRAINT auth_sessions_operating_system_not_blank
+  CHECK (btrim(operating_system) <> '');
+ALTER TABLE auth_sessions
+  DROP CONSTRAINT IF EXISTS auth_sessions_browser_not_blank;
+ALTER TABLE auth_sessions
+  ADD CONSTRAINT auth_sessions_browser_not_blank
+  CHECK (btrim(browser) <> '');
 
 CREATE TABLE IF NOT EXISTS otp_challenges (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -160,3 +204,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS otp_challenges_one_active_idx
 
 CREATE INDEX IF NOT EXISTS otp_challenges_user_purpose_created_idx
   ON otp_challenges (user_id, purpose, created_at DESC);
+
+-- Shared, short-lived counters across API instances.
+CREATE TABLE IF NOT EXISTS auth_request_limits (
+  bucket text PRIMARY KEY,
+  hits integer NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_request_limits_expiry_idx
+  ON auth_request_limits (expires_at);
+
+-- Device proofs are scoped to an account and a network context.
+CREATE TABLE IF NOT EXISTS auth_trusted_devices (
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  proof_hash text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (user_id, proof_hash)
+);
+ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS device_proof text;
