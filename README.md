@@ -1,9 +1,28 @@
 # Kicks Backend Server
 
-Kicks is a NestJS and TypeScript backend for the Kicks store. It uses PostgreSQL
-to store product names, descriptions, prices and stock levels. The server
-currently exposes a single route, `GET /`, which returns `Hello World!`.
-Product endpoints are still to come.
+The Kicks store backend runs on NestJS, TypeScript and PostgreSQL. Its
+[database schema](db/schema.sql) covers the product catalog, user accounts,
+linked identities, login sessions and one-time passwords (OTPs).
+
+The only HTTP route currently available is `GET /`. It returns `Hello World!`.
+Product and authentication endpoints are still in development.
+
+## Database design
+
+| Table | Purpose |
+| --- | --- |
+| `products` | Stores names, descriptions, prices and stock counts. |
+| `users` | Stores a unique lowercase email, optional password hash, verification time, time zone and location. |
+| `auth_identities` | Links a user to one account per provider. Each GitHub or Microsoft account can belong to only one user. |
+| `auth_sessions` | Records the refresh token hash, sign-in method, device, IP address, location, last activity, expiry and revocation time. |
+| `otp_challenges` | Tracks email verification and sign-in codes, including their hashes, expiry, attempts and final status. |
+
+Deleting a user also deletes their linked identities, sessions and OTP
+challenges. Store only hashes of passwords, refresh tokens and OTPs.
+
+Each user can have one pending challenge per purpose. An expired challenge
+still occupies that slot until it is consumed or invalidated. Invalidate
+an expired challenge before issuing a replacement.
 
 ## Local development
 
@@ -39,17 +58,17 @@ DATABASE_URL=postgresql://kicks:change_me@127.0.0.1:5433/kicks_store
 PORT=3000
 ```
 
-Apply the schema and inspect the table.
+Apply the schema and inspect the tables.
 
 ```sh
 pnpm db:init
-psql -h 127.0.0.1 -p 5433 -U kicks -d kicks_store -c '\d products'
+psql -h 127.0.0.1 -p 5433 -U kicks -d kicks_store -c '\dt'
 ```
 
 The setup command accepts only local URLs without query parameters. It creates
-the products table if absent and refreshes the trigger that maintains
-`updated_at`. Running it again preserves existing rows. Changes to existing
-columns require a separate migration.
+the product and authentication tables if absent and refreshes the triggers that
+maintain `updated_at`. Running it again preserves existing rows. Changes to
+existing columns require a separate migration.
 
 ### Run the server
 
