@@ -1,8 +1,11 @@
 # Kicks Backend Server
 
-Kicks Backend Server is the API for the Kicks online store. Built with
-NestJS, TypeScript and PostgreSQL, the project is in active development,
-with an initial focus on the product catalog and customer authentication.
+Kicks Backend Server powers customer accounts for the Kicks online store.
+Customers can verify their email, sign in, recover access and manage active
+sessions. When a password sign-in comes from an unfamiliar browser or network,
+the server asks the customer to confirm it by email.
 
-[Explore the API in Swagger UI](http://127.0.0.1:3000/docs) when the server
-is running locally.
+The API is built with NestJS and TypeScript and uses PostgreSQL for account,
+session and product data.
+
+[Authentication guide](docs/authentication.md) · [Browser integration](examples/browser-auth.mjs) · [Local Swagger UI](http://127.0.0.1:3000/docs)
