@@ -1,5 +1,2 @@
 allowBuilds:
-  '@prisma/engines': true
   esbuild: true
-  prisma: false
-  workerd: false
