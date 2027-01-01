@@ -221,3 +221,31 @@ CREATE TABLE IF NOT EXISTS auth_trusted_devices (
   PRIMARY KEY (user_id, proof_hash)
 );
 ALTER TABLE otp_challenges ADD COLUMN IF NOT EXISTS device_proof text;
+
+-- Public rendering data and private text are deliberately separate columns.
+CREATE TABLE IF NOT EXISTS archive_shoes (
+  id text PRIMARY KEY,
+  position bigint GENERATED ALWAYS AS IDENTITY,
+  card jsonb NOT NULL,
+  histories jsonb NOT NULL,
+  revision integer NOT NULL DEFAULT 1,
+  published boolean NOT NULL DEFAULT true,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  updated_by uuid REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS archive_order ON archive_shoes(position) WHERE published;
+CREATE TABLE IF NOT EXISTS archive_events (
+  event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  shoe_id text NOT NULL REFERENCES archive_shoes(id),
+  kind text NOT NULL CHECK(kind IN ('view','read')),
+  language text NOT NULL CHECK(language IN ('en','fr','rw')),
+  occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS archive_events_by_shoe ON archive_events(shoe_id,kind);
+CREATE INDEX IF NOT EXISTS archive_events_by_date ON archive_events(occurred_at);
+CREATE TABLE IF NOT EXISTS reader_saves (
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  shoe_id text NOT NULL REFERENCES archive_shoes(id),
+  saved_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(user_id,shoe_id)
+);

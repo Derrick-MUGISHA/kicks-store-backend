@@ -24,11 +24,16 @@ try {
     if (!enumType.rowCount) continue;
     for (const value of values) {
       // Enum values must be committed before they are used.
-      await client.query(`ALTER TYPE ${type} ADD VALUE IF NOT EXISTS '${value}'`);
+      await client.query(
+        `ALTER TYPE ${type} ADD VALUE IF NOT EXISTS '${value}'`,
+      );
     }
   }
   await client.query(
     await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8'),
+  );
+  await client.query(
+    await readFile(new URL('../db/archive-seed.sql', import.meta.url), 'utf8'),
   );
 } finally {
   await client.end();

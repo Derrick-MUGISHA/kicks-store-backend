@@ -40,10 +40,13 @@ async function bootstrap() {
   );
 
   const swaggerConfig = new DocumentBuilder()
-    .setTitle('Kicks Store API')
-    .setDescription('API documentation for the Kicks Store backend.')
+    .setTitle('Kick’s shoe archive API')
+    .setDescription(
+      'Catalog, reader accounts and publishing. Browser requests use same-origin cookies and X-Kicks-Client set to web.',
+    )
     .setVersion('0.0.1')
     .addBearerAuth()
+    .addCookieAuth('kicks_access')
     .build();
   const document = SwaggerModule.createDocument(app, swaggerConfig);
   SwaggerModule.setup('docs', app, document, {

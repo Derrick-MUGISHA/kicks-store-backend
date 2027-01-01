@@ -143,23 +143,11 @@ export class AuthService {
         authMethod: password ? 'password' : 'otp',
         authProvider: 'email',
       });
-      this.dispatchOtp(email, otp, 'email_verification');
+      await this.deliverOtp(email, otp, 'email_verification');
     } catch (error) {
       if (!(error instanceof ConflictException)) throw error;
     }
     return accepted;
-  }
-
-  // Do not expose SMTP latency on endpoints with anonymous, uniform responses.
-  private readonly deliveries = new Set<Promise<boolean>>();
-  private dispatchOtp(email: string, otp: IssuedOtp, purpose: OtpPurpose) {
-    const delivery = this.deliverOtp(email, otp, purpose);
-    this.deliveries.add(delivery);
-    void delivery.finally(() => this.deliveries.delete(delivery));
-  }
-
-  async beforeApplicationShutdown() {
-    await Promise.allSettled(this.deliveries);
   }
 
   private async deliverOtp(
@@ -348,7 +336,7 @@ export class AuthService {
     const result = await this.createReplacementOtp(email);
 
     if (result.status === 'sent')
-      this.dispatchOtp(email, result.otp, 'email_verification');
+      await this.deliverOtp(email, result.otp, 'email_verification');
     return {
       message:
         'If verification is pending and eligible, check your email for a code.',
@@ -358,7 +346,7 @@ export class AuthService {
   async requestLoginOtp(emailInput: string): Promise<{ message: string }> {
     const email = normalizeEmail(emailInput);
     const issued = await this.issueOtpForVerifiedAccount(email, 'login');
-    if (issued) this.dispatchOtp(email, issued, 'login');
+    if (issued) await this.deliverOtp(email, issued, 'login');
     return {
       message:
         'If an account exists for this email, a login code has been sent.',
@@ -432,7 +420,7 @@ export class AuthService {
       email,
       'password_reset',
     );
-    if (issued) this.dispatchOtp(email, issued, 'password_reset');
+    if (issued) await this.deliverOtp(email, issued, 'password_reset');
     return {
       message:
         'If an account exists for this email, a password reset code has been sent.',

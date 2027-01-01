@@ -68,6 +68,7 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
       (await pool.query('SELECT current_schema() AS name')).rows[0].name,
     ).toBe(schema);
     await pool.query(await readFile('db/schema.sql', 'utf8'));
+    await pool.query(await readFile('db/archive-seed.sql', 'utf8'));
   });
   afterAll(async () => {
     if (created) await pool.query('DROP SCHEMA ' + schema + ' CASCADE');
@@ -183,7 +184,7 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
     }
   }, 15000);
 
-  it('keeps SMTP latency out of registration and drains mail before shutdown', async () => {
+  it('awaits the SMTP attempt before acknowledging registration', async () => {
     let finish!: () => void;
     let started!: () => void;
     const ready = new Promise<void>((resolve) => {
@@ -204,11 +205,10 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
       });
     await ready;
     await new Promise((resolve) => setImmediate(resolve));
-    expect(completed).toBe(true);
-    const drain = auth.beforeApplicationShutdown();
+    expect(completed).toBe(false);
+
     finish();
     await task;
-    await drain;
   });
 
   it('rejects unverified Microsoft data and never links accounts by email', async () => {
@@ -267,7 +267,7 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
     });
     expect(setHeader).toHaveBeenCalledWith('Retry-After', expect.any(String));
   });
-  it('enforces the browser reading boundary through registration, restore, rotation and logout', async () => {
+  async function createHttpApp() {
     const module = await Test.createTestingModule({ imports: [AuthModule] })
       .overrideProvider(DatabaseService)
       .useValue(db)
@@ -283,6 +283,214 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
       }),
     );
     await app.init();
+    return app;
+  }
+
+  it('keeps all seeded histories private and supports repeatable initialization', async () => {
+    const app = await createHttpApp();
+    try {
+      const rows = await pool.query('SELECT id,histories FROM archive_shoes');
+      const { body } = await request(app.getHttpServer())
+        .get('/auth/browser/products')
+        .expect(200);
+      const payload = JSON.stringify(body);
+      expect(rows.rowCount).toBe(20);
+      for (const row of rows.rows) {
+        for (const [lang, text] of Object.entries(
+          row.histories as Record<string, string>,
+        )) {
+          expect(payload).not.toContain(text);
+          const preview = body.products.find(
+            (s: { id: string }) => s.id === row.id,
+          ).copy[lang].history;
+          expect(text.startsWith(preview.slice(0, -1))).toBe(true);
+          const fraction = preview.split(' ').length / text.split(' ').length;
+          expect(fraction).toBeGreaterThanOrEqual(0.4);
+          expect(fraction).toBeLessThanOrEqual(0.6);
+        }
+      }
+      await pool.query(await readFile('db/archive-seed.sql', 'utf8'));
+      expect((await pool.query('SELECT id FROM archive_shoes')).rowCount).toBe(
+        20,
+      );
+    } finally {
+      await app.close();
+    }
+  });
+  it('manages password, devices, passwordless login and recovery through real controllers', async () => {
+    const app = await createHttpApp();
+    try {
+      const agent = request
+        .agent(app.getHttpServer())
+        .set('X-Kicks-Client', 'web');
+
+      const email = 'account-http@example.invalid',
+        password = secret();
+      const address = { email };
+      await agent.get('/auth/jwks').expect(200);
+      await agent.post('/auth/register').send(address).expect(202);
+      await agent.post('/auth/otp/resend').send(address).expect(202);
+      await agent
+        .post('/auth/otp/verify')
+        .send({ email, code: codes.get('email_verification') })
+        .expect(200);
+      await agent.post('/auth/login/otp/request').send(address).expect(202);
+      const code = codes.get('login');
+      const first = await agent
+        .post('/auth/login/otp/verify')
+        .send({ email, code })
+        .expect(200);
+      await agent
+        .post('/auth/login/otp/verify')
+        .send({ email, code })
+        .expect(400);
+      const rotated = await agent
+        .post('/auth/refresh')
+        .send({ refreshToken: first.body.refreshToken })
+        .expect(200);
+      const header = 'Bearer ' + rotated.body.accessToken;
+      await agent.get('/auth/me').set('Authorization', header).expect(200);
+      const active = await agent
+        .get('/auth/sessions')
+        .set('Authorization', header)
+        .expect(200);
+      await agent
+        .delete('/auth/sessions/' + active.body[0].id)
+        .set('Authorization', header)
+        .expect(204);
+      await agent.get('/auth/me').set('Authorization', header).expect(401);
+      await agent.post('/auth/password/forgot').send(address).expect(202);
+      await agent
+        .post('/auth/password/reset')
+        .send({
+          email,
+          code: codes.get('password_reset'),
+          newPassword: password,
+        })
+        .expect(200);
+      const creds = { email, password };
+      await agent.post('/auth/browser/login').send(creds).expect(202);
+      await agent
+        .post('/auth/browser/verify')
+        .send({ email, code: codes.get('login') })
+        .expect(200);
+      const login = async () =>
+        'Bearer ' +
+        (await agent.post('/auth/login').send(creds).expect(200)).body
+          .accessToken;
+      const other = await login();
+      const devices = await agent.get('/auth/browser/sessions').expect(200);
+      expect(devices.body).toHaveLength(2);
+      const remote = devices.body.find((d: { current: boolean }) => !d.current);
+      await agent.delete('/auth/browser/sessions/' + remote.id).expect(204);
+      await agent.delete('/auth/browser/sessions/' + remote.id).expect(404);
+      await agent.get('/auth/me').set('Authorization', other).expect(401);
+      await agent
+        .post('/auth/logout')
+        .set('Authorization', await login())
+        .expect(204);
+      const next = secret();
+      await agent
+        .post('/auth/browser/password/change')
+        .send({ currentPassword: 'wrong-pass', newPassword: next })
+        .expect(400);
+      await agent
+        .post('/auth/browser/password/change')
+        .send({ currentPassword: password, newPassword: next })
+        .expect(204);
+      await agent.get('/auth/browser/sessions').expect(401);
+      await agent
+        .post('/auth/login')
+        .send({ email, password: next })
+        .expect(202);
+      const verify = async () =>
+        'Bearer ' +
+        (
+          await agent
+            .post('/auth/login/otp/verify')
+            .send({ email, code: codes.get('login') })
+            .expect(200)
+        ).body.accessToken;
+      await agent
+        .post('/auth/password/change')
+        .set('Authorization', await verify())
+        .send({ currentPassword: next, newPassword: password })
+        .expect(200);
+      await agent.post('/auth/login').send(creds).expect(202);
+      await agent
+        .post('/auth/logout/all')
+        .set('Authorization', await verify())
+        .expect(204);
+      for (const provider of ['google', 'github', 'microsoft']) {
+        vi.stubEnv(provider.toUpperCase() + '_CLIENT_ID', 'test');
+        vi.stubEnv(provider.toUpperCase() + '_CLIENT_SECRET', secret());
+        await agent.get('/auth/' + provider).expect(302);
+        await agent
+          .get('/auth/' + provider + '/callback?code=example&state=wrong')
+          .expect(400);
+      }
+    } finally {
+      await app.close();
+    }
+  }, 15000);
+  it('serves only published previews and counts visits once per event', async () => {
+    const app = await createHttpApp();
+    try {
+      const agent = request
+        .agent(app.getHttpServer())
+        .set('X-Kicks-Client', 'web');
+
+      const base = '/auth/browser/products';
+      const list = await agent.get(base).expect(200);
+      expect(list.body.total).toBe(20);
+      expect(list.body.products).toHaveLength(20);
+      expect(JSON.stringify(list.body)).not.toContain('Wings mark');
+      expect(
+        (await agent.get(base + '?brand=Nike&limit=1&offset=1').expect(200))
+          .body.products,
+      ).toHaveLength(1);
+      expect(
+        (await agent.get(base + '?q=peter%20moore&category=court').expect(200))
+          .body.total,
+      ).toBe(1);
+      await agent.get(base + '?limit=101').expect(400);
+      await agent.get(base + '?unknown=x').expect(400);
+      const path = base + '/jordan-1';
+      const product = await agent.get(path).expect(200);
+      expect(product.body.copy.en.history).toMatch(/…$/);
+      await agent.get(base + '/missing').expect(404);
+      const event = { eventId: crypto.randomUUID(), language: 'en' };
+      await agent
+        .post(path + '/views')
+        .send({ language: 'en' })
+        .expect(400);
+      await agent
+        .post(path + '/views')
+        .send({ ...event, language: 'invalid' })
+        .expect(400);
+      await agent
+        .post(base + '/missing/views')
+        .send(event)
+        .expect(404);
+      const results = await Promise.all(
+        [1, 2].map(() =>
+          agent
+            .post(path + '/views')
+            .send(event)
+            .expect(200),
+        ),
+      );
+      expect(results.filter((r) => r.body.recorded)).toHaveLength(1);
+      expect(results[0].body.product).toEqual(product.body);
+      await agent.get('/auth/browser/saved').expect(401);
+      await agent.put('/auth/browser/saved/jordan-1').expect(401);
+      await agent.get('/auth/browser/editor/stats').expect(401);
+    } finally {
+      await app.close();
+    }
+  });
+  it('enforces the browser reading boundary through registration, restore, rotation and logout', async () => {
+    const app = await createHttpApp();
     try {
       const agent = request
         .agent(app.getHttpServer())
@@ -376,6 +584,87 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
       } finally {
         vi.useRealTimers();
       }
+
+      const saved = '/auth/browser/saved';
+      await agent.put(saved + '/missing').expect(404);
+      for (let i = 0; i < 2; i++)
+        await agent.put(saved + '/jordan-1').expect(204);
+      await agent.get(saved).expect(200, ['jordan-1']);
+      await agent.delete(saved + '/jordan-1').expect(204);
+      await agent.get(saved).expect(200, []);
+      const editor = '/auth/browser/editor';
+      await agent.get(editor + '/stats').expect(403);
+      await agent.get(editor + '/products/jordan-1').expect(403);
+      vi.stubEnv('ARCHIVE_EDITOR_IDS', login.body.user.id);
+      const stats = await agent.get(editor + '/stats').expect(200);
+      expect(
+        stats.body.find((r: { id: string }) => r.id === 'jordan-1').reads,
+      ).toBeGreaterThanOrEqual(3);
+      const unknown = await agent.get(editor + '/products/nonexistent');
+      expect(unknown.status).toBe(404);
+      const draft = await agent.get(editor + '/products/jordan-1').expect(200);
+      const data = { ...draft.body, revision: 0, published: false };
+      const url = editor + '/products/test-shoe';
+      const publicUrl = '/auth/browser/products/test-shoe';
+      await agent
+        .put(url)
+        .send({ ...data, source: 'javascript:alert(1)' })
+        .expect(400);
+      await agent
+        .put(url)
+        .send({ ...data, copy: [] })
+        .expect(400);
+      await agent
+        .put(url)
+        .send({ ...data, copy: { en: { ...data.copy.en, history: 'x' } } })
+        .expect(400);
+      await agent
+        .put(url)
+        .send(data)
+        .expect(200, { id: 'test-shoe', revision: 1 });
+      await agent.put(url).send(data).expect(409);
+      await agent.get(publicUrl).expect(404);
+      await agent.get('/auth/browser/history/test-shoe/en').expect(404);
+      await agent
+        .put(url)
+        .send({ ...data, revision: 1, published: true })
+        .expect(200);
+      await agent.get(publicUrl).expect(200);
+      const event = { eventId: crypto.randomUUID(), language: 'en' };
+      await agent
+        .post(publicUrl + '/views')
+        .send(event)
+        .expect(200);
+      await agent
+        .post(publicUrl + '/views')
+        .send(event)
+        .expect(200);
+      await agent
+        .post(publicUrl + '/views')
+        .send({ ...event, eventId: crypto.randomUUID() })
+        .expect(200);
+      await agent.get('/auth/browser/history/test-shoe/rw').expect(200);
+      await agent.get('/auth/browser/history/test-shoe/de').expect(404);
+      await agent
+        .put(url)
+        .send({ ...data, revision: 1 })
+        .expect(409);
+      await agent
+        .put(url)
+        .send({ ...data, revision: 2 })
+        .expect(200);
+      await agent.get(publicUrl).expect(404);
+      const totals = await agent.get(editor + '/stats').expect(200);
+      expect(
+        totals.body.find((r: { id: string }) => r.id === 'test-shoe'),
+      ).toMatchObject({
+        views: 2,
+        reads: 1,
+        lastDayViews: 2,
+        published: false,
+      });
+      vi.stubEnv('ARCHIVE_EDITOR_IDS', '');
+      await agent.put(url).send(data).expect(403);
       await agent.post('/auth/browser/logout').expect(204);
       await agent.get(path).expect(401);
       await request(app.getHttpServer())
@@ -387,7 +676,7 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
         )
         .expect(401);
       await second.get(path).expect(200);
-      await sessions.revokeAllSessions(login.body.user.id);
+      await second.post('/auth/browser/logout/all').expect(204);
       await second.get(path).expect(401);
     } finally {
       await app.close();
@@ -453,7 +742,7 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
     const email = 'failed@example.invalid';
     vi.spyOn(mail, 'sendOtp').mockRejectedValueOnce(Error('offline'));
     await auth.register(email, undefined, context);
-    await auth.beforeApplicationShutdown();
+
     expect(
       (
         await pool.query(

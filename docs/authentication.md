@@ -22,9 +22,9 @@ access disabled. The separate commerce service setting has no effect on login.
    tokens in HttpOnly cookies. POST `/browser/session` with an empty object
    to restore the user or rotate expired access credentials. Serialize calls
    across tabs. POST `/browser/logout` revokes this session and clears cookies.
-4. Guests see bundled previews. GET `/browser/history/:id/:language` returns
+4. Guests receive published previews from the catalog API. GET `/browser/history/:id/:language` returns
    the full history only with a valid session. The language is en, fr or rw.
-   Keep full entries in `src/auth/histories.ts` and only excerpts in Vue.
+   See the [archive guide](archive.md) for editing, bookmarks and view counts.
 
 ## Try a request in Swagger UI
 
@@ -137,12 +137,11 @@ or register by email. A username does not establish email ownership.
 ## Request limits and recovery
 
 Registration, verification resend, login code requests and recovery requests
-return HTTP 202 for valid input regardless of account eligibility. Email delivery runs in the background to avoid exposing SMTP response times.
-Pending deliveries drain on graceful shutdown but can be lost on a crash. HTTP 202 does not guarantee delivery.
+return HTTP 202 for valid input regardless of account eligibility. Requests wait for any SMTP attempt before responding. SMTP latency can make eligible requests slower, even with identical response bodies. HTTP 202 does not guarantee delivery.
 If no email arrives, request a new code after the cooldown.
 Changing or resetting a password cancels all pending codes and sessions.
 
-Each authentication endpoint allows 30 POST requests per IP per minute,
+Each authentication endpoint allows 30 POST requests per IP per minute (120 for product views),
 or 120 requests for other methods. POST requests with an email also have a
 limit of 10 per normalized email per endpoint per minute. On HTTP 429,
 wait for the number of seconds in `Retry-After`. PostgreSQL shares counters
@@ -152,7 +151,7 @@ may share the proxy's IP limit. Swagger clears authorization on reload.
 
 ## Requirements and setup
 
-Use Node.js 24.7 or later, pnpm 12 and PostgreSQL 14 or later.
+Use Node.js 24.7 or later, pnpm 10.34.9 and PostgreSQL 14 or later.
 
 ```sh
 pnpm install --frozen-lockfile

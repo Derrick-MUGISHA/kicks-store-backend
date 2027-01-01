@@ -23,7 +23,7 @@ export class AuthRateGuard implements CanActivate {
     const action = context.getHandler().name;
     const ip = request.ip ?? request.socket.remoteAddress ?? 'unknown';
     const email: unknown = request.body?.email;
-    const limit = request.method === 'POST' ? 30 : 120;
+    const limit = request.method === 'POST' && action !== 'view' ? 30 : 120;
     await this.check(action, 'ip', ip, limit, response);
     if (request.method === 'POST' && typeof email === 'string') {
       await this.check(action, 'email', normalizeEmail(email), 10, response);
