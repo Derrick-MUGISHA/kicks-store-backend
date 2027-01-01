@@ -179,10 +179,7 @@ export class SessionService {
         throw new UnauthorizedException('Invalid or expired refresh token.');
       }
 
-      if (
-        ['password', 'otp'].includes(session.auth_method) &&
-        !(await isTrusted(client, session.user_id, metadata))
-      ) {
+      if (!(await isTrusted(client, session.user_id, metadata))) {
         throw new UnauthorizedException(
           'Device or location changed. Sign in again.',
         );

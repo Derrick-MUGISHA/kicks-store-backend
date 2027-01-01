@@ -4,6 +4,28 @@ Use [Swagger UI](http://127.0.0.1:3000/docs) for request and response examples
 or [download the OpenAPI document](http://127.0.0.1:3000/docs-json).
 All paths below are relative to `/auth`.
 
+## Reader accounts
+
+The Vue app uses same-origin requests. Vite proxies `/auth/` to
+`http://127.0.0.1:3000`. In production, forward the same path unchanged to
+Nest, use HTTPS and set `NODE_ENV=production`. Keep credentialed cross-origin
+access disabled. The separate commerce service setting has no effect on login.
+
+1. POST `/register` with email, optional password, name, optional phone and
+   `privacyAccepted: true` when supplying profile fields. The server assigns
+   the customer role. POST `/otp/verify` with email and code.
+2. Send `X-Kicks-Client: web` on browser routes and a consistent `X-Timezone`
+   throughout. POST `/browser/login` with email and password. For a 202
+   challenge, POST `/browser/verify` with email and code. Passwordless users
+   request a code from `/login/otp/request` before that same verification step.
+3. Success returns a user with id, name and role. The browser stores both
+   tokens in HttpOnly cookies. POST `/browser/session` with an empty object
+   to restore the user or rotate expired access credentials. Serialize calls
+   across tabs. POST `/browser/logout` revokes this session and clears cookies.
+4. Guests see bundled previews. GET `/browser/history/:id/:language` returns
+   the full history only with a valid session. The language is en, fr or rw.
+   Keep full entries in `src/auth/histories.ts` and only excerpts in Vue.
+
 ## Try a request in Swagger UI
 
 Open **POST /auth/register**, select **Try it out**, and replace the sample
@@ -94,7 +116,7 @@ frontend and do not log codes, tokens or private keys.
 
 Send `Authorization: Bearer <accessToken>` to GET `/me` or GET `/sessions`.
 Use POST `/refresh` once with the current `refreshToken` and replace both tokens.
-For email sign-in, a refresh from an untrusted location or device returns 401.
+For all providers, a refresh from an untrusted location or device returns 401.
 Reusing a revoked refresh JWT revokes active sessions. Serialize refresh calls.
 Use DELETE `/sessions/{id}`, POST `/logout` or POST `/logout/all` to sign out.
 
@@ -115,8 +137,8 @@ or register by email. A username does not establish email ownership.
 ## Request limits and recovery
 
 Registration, verification resend, login code requests and recovery requests
-return HTTP 202 for valid input regardless of account eligibility. The API awaits
-SMTP delivery attempts before returning. HTTP 202 does not guarantee delivery.
+return HTTP 202 for valid input regardless of account eligibility. Email delivery runs in the background to avoid exposing SMTP response times.
+Pending deliveries drain on graceful shutdown but can be lost on a crash. HTTP 202 does not guarantee delivery.
 If no email arrives, request a new code after the cooldown.
 Changing or resetting a password cancels all pending codes and sessions.
 
@@ -125,7 +147,7 @@ or 120 requests for other methods. POST requests with an email also have a
 limit of 10 per normalized email per endpoint per minute. On HTTP 429,
 wait for the number of seconds in `Retry-After`. PostgreSQL shares counters
 across instances. Run the schema update before deploying the guard.
-Behind a proxy, configure trusted proxy addresses explicitly or requests
+Behind a proxy, set TRUSTED_PROXY_IPS to a comma-separated list of trusted proxy IP addresses or requests
 may share the proxy's IP limit. Swagger clears authorization on reload.
 
 ## Requirements and setup
@@ -143,7 +165,7 @@ The example uses `127.0.0.1:5433`. Keep any existing local credentials.
 After configuring the secrets and mail settings below, run `pnpm db:init`,
 then `pnpm start:dev`. The initialization script accepts only loopback URLs
 without query parameters. Back up older databases first. The current schema
-removes legacy city and country columns from users and sessions.
+preserves existing city and country columns and adds reader profile fields.
 
 Running the server requires `DATABASE_URL`, `JWT_SECRET`, `OTP_HASH_SECRET`
 and the email settings described below. The database setup command creates

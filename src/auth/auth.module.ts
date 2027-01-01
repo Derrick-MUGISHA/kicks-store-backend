@@ -1,3 +1,4 @@
+import { BrowserController } from './browser.controller.js';
 import { AuthRateGuard } from './auth-rate.guard.js';
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database.module.js';
@@ -13,7 +14,7 @@ import { TokenService } from './token.service.js';
 
 @Module({
   imports: [DatabaseModule],
-  controllers: [AuthController],
+  controllers: [AuthController, BrowserController],
   providers: [
     AuthService,
     AuthGuard,

@@ -1,3 +1,4 @@
+import { rememberDevice } from './device-trust.js';
 import {
   BadGatewayException,
   BadRequestException,
@@ -322,6 +323,7 @@ export class OAuthService {
           [user.id, provider, profile.providerUserId],
         );
       }
+      await rememberDevice(client, user.id, metadata);
       const session = await this.sessions.createSession(
         client,
         toUserProfile(user),

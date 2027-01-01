@@ -66,6 +66,23 @@ describe('TokenService', () => {
     expect(tokens.jwks().keys[0]).not.toHaveProperty('d');
   });
 
+  it('rejects expired access and refresh tokens', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const pair = await tokens.issuePair(user, 'session');
+      vi.setSystemTime(
+        Date.now() + 1000 * (tokens.getRefreshTokenTtlSeconds() + 1),
+      );
+      await expect(
+        tokens.verifyAccessToken(pair.accessToken),
+      ).rejects.toMatchObject({ status: 401 });
+      await expect(
+        tokens.verifyRefreshToken(pair.refreshToken),
+      ).rejects.toMatchObject({ status: 401 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('separates token types and rejects modified signatures', async () => {
     const pair = await tokens.issuePair(user, 'session');
     await expect(tokens.verifyAccessToken(pair.refreshToken)).rejects.toThrow();

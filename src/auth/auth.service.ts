@@ -48,12 +48,17 @@ import {
 } from './request-metadata.js';
 import { SessionService } from './session.service.js';
 
-export interface RegistrationMetadata {
+interface RegistrationDetails {
+  name?: string;
+  phone?: string;
+  privacyAccepted?: boolean;
+}
+export interface RegistrationMetadata extends RegistrationDetails {
   timezone?: string;
   userAgent?: string;
 }
 
-interface RegistrationProfile {
+interface RegistrationProfile extends RegistrationDetails {
   timezone: string;
   operatingSystem: string;
   browser: string;
@@ -131,17 +136,30 @@ export class AuthService {
     };
     try {
       const otp = await this.createRegistration(email, passwordHash, {
+        ...metadata,
         timezone,
         operatingSystem,
         browser,
         authMethod: password ? 'password' : 'otp',
         authProvider: 'email',
       });
-      await this.deliverOtp(email, otp, 'email_verification');
+      this.dispatchOtp(email, otp, 'email_verification');
     } catch (error) {
       if (!(error instanceof ConflictException)) throw error;
     }
     return accepted;
+  }
+
+  // Do not expose SMTP latency on endpoints with anonymous, uniform responses.
+  private readonly deliveries = new Set<Promise<boolean>>();
+  private dispatchOtp(email: string, otp: IssuedOtp, purpose: OtpPurpose) {
+    const delivery = this.deliverOtp(email, otp, purpose);
+    this.deliveries.add(delivery);
+    void delivery.finally(() => this.deliveries.delete(delivery));
+  }
+
+  async beforeApplicationShutdown() {
+    await Promise.allSettled(this.deliveries);
   }
 
   private async deliverOtp(
@@ -330,7 +348,7 @@ export class AuthService {
     const result = await this.createReplacementOtp(email);
 
     if (result.status === 'sent')
-      await this.deliverOtp(email, result.otp, 'email_verification');
+      this.dispatchOtp(email, result.otp, 'email_verification');
     return {
       message:
         'If verification is pending and eligible, check your email for a code.',
@@ -340,7 +358,7 @@ export class AuthService {
   async requestLoginOtp(emailInput: string): Promise<{ message: string }> {
     const email = normalizeEmail(emailInput);
     const issued = await this.issueOtpForVerifiedAccount(email, 'login');
-    if (issued) await this.deliverOtp(email, issued, 'login');
+    if (issued) this.dispatchOtp(email, issued, 'login');
     return {
       message:
         'If an account exists for this email, a login code has been sent.',
@@ -414,7 +432,7 @@ export class AuthService {
       email,
       'password_reset',
     );
-    if (issued) await this.deliverOtp(email, issued, 'password_reset');
+    if (issued) this.dispatchOtp(email, issued, 'password_reset');
     return {
       message:
         'If an account exists for this email, a password reset code has been sent.',
@@ -582,9 +600,9 @@ export class AuthService {
              operating_system,
              browser,
              registration_method,
-             registration_provider
+             registration_provider, display_name, phone, privacy_accepted_at
            )
-           VALUES ($1, $2, $3, $4, $5, $6::auth_method, $7::auth_provider)
+           VALUES ($1, $2, $3, $4, $5, $6::auth_method, $7::auth_provider, $8, $9, CASE WHEN $10 THEN now() END)
            RETURNING id`,
           [
             email,
@@ -594,6 +612,9 @@ export class AuthService {
             profile.browser,
             profile.authMethod,
             profile.authProvider,
+            profile.name,
+            profile.phone || null,
+            profile.privacyAccepted ?? false,
           ],
         );
         const user = userResult.rows[0];

@@ -2,6 +2,9 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
   IsEmail,
+  Equals,
+  Matches,
+  ValidateIf,
   IsOptional,
   IsString,
   MaxLength,
@@ -9,6 +12,29 @@ import {
 } from 'class-validator';
 
 export class RegisterDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(100)
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  phone?: string;
+
+  @ApiPropertyOptional()
+  @ValidateIf(
+    (o: RegisterDto) =>
+      o.name !== undefined ||
+      o.phone !== undefined ||
+      o.privacyAccepted !== undefined,
+  )
+  @Equals(true)
+  privacyAccepted?: boolean;
+
   @ApiProperty({
     description:
       'Email address used to sign in and receive verification codes.',

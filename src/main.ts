@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import 'dotenv/config';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -18,9 +20,16 @@ async function bootstrap() {
       'Configure separate JWT_SECRET and OTP_HASH_SECRET values of at least 32 characters each.',
     );
   }
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     instrument: ObserveInstrument,
   });
+  const proxies =
+    process.env.TRUSTED_PROXY_IPS?.split(',')
+      .map((ip) => ip.trim())
+      .filter(Boolean) ?? [];
+  if (proxies.some((ip) => !isIP(ip)))
+    throw new Error('Expected IP addresses in TRUSTED_PROXY_IPS');
+  if (proxies.length) app.set('trust proxy', proxies);
   app.enableShutdownHooks();
   app.useGlobalPipes(
     new ValidationPipe({

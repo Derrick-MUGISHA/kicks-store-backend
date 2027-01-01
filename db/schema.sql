@@ -67,8 +67,9 @@ CREATE TABLE IF NOT EXISTS users (
     CHECK (btrim(browser) <> '')
 );
 
-ALTER TABLE users DROP COLUMN IF EXISTS country_code;
-ALTER TABLE users DROP COLUMN IF EXISTS city;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS phone text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_accepted_at timestamptz;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone text;
 ALTER TABLE users ALTER COLUMN timezone SET DEFAULT 'UTC';
 UPDATE users SET timezone = 'UTC' WHERE timezone IS NULL;
@@ -154,8 +155,6 @@ CREATE INDEX IF NOT EXISTS auth_sessions_expiry_idx
   ON auth_sessions (expires_at)
   WHERE revoked_at IS NULL;
 
-ALTER TABLE auth_sessions DROP COLUMN IF EXISTS country_code;
-ALTER TABLE auth_sessions DROP COLUMN IF EXISTS city;
 ALTER TABLE auth_sessions
   ADD COLUMN IF NOT EXISTS operating_system text NOT NULL DEFAULT 'Unknown';
 ALTER TABLE auth_sessions

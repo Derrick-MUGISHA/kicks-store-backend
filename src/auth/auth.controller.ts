@@ -78,7 +78,7 @@ function ProfileHeader() {
   });
 }
 
-function deviceContext(request: HttpRequestLike, response: Response) {
+export function deviceContext(request: HttpRequestLike, response: Response) {
   const context = getRequestContext(request);
   if (
     !context.deviceToken ||
@@ -169,6 +169,9 @@ export class AuthController {
     @Req() request: HttpRequestLike,
   ): Promise<MessageResponseDto> {
     return this.authService.register(dto.email, dto.password, {
+      name: dto.name,
+      phone: dto.phone,
+      privacyAccepted: dto.privacyAccepted,
       timezone: dto.timezone ?? getHeader(request, 'x-timezone'),
       userAgent: getHeader(request, 'user-agent'),
     });
@@ -632,7 +635,7 @@ export class AuthController {
       provider,
       code,
       state,
-      getRequestContext(request),
+      deviceContext(request, response),
     );
   }
 }

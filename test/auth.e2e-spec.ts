@@ -1,3 +1,7 @@
+import { Test } from '@nestjs/testing';
+import { ValidationPipe } from '@nestjs/common';
+import request from 'supertest';
+import { AuthModule } from '../src/auth/auth.module.js';
 import { newDeviceToken } from '../src/auth/device-trust.js';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -11,8 +15,8 @@ import { OtpService } from '../src/auth/otp.service.js';
 import { PasswordService } from '../src/auth/password.service.js';
 import { SessionService } from '../src/auth/session.service.js';
 import { TokenService } from '../src/auth/token.service.js';
-import type { MailService } from '../src/auth/mail.service.js';
-import type { DatabaseService } from '../src/database.service.js';
+import { MailService } from '../src/auth/mail.service.js';
+import { DatabaseService } from '../src/database.service.js';
 
 const secret = () => randomBytes(32).toString('hex');
 const url = process.env.AUTH_TEST_DATABASE_URL;
@@ -179,7 +183,7 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
     }
   }, 15000);
 
-  it('waits for SMTP before completing registration', async () => {
+  it('keeps SMTP latency out of registration and drains mail before shutdown', async () => {
     let finish!: () => void;
     let started!: () => void;
     const ready = new Promise<void>((resolve) => {
@@ -200,9 +204,11 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
       });
     await ready;
     await new Promise((resolve) => setImmediate(resolve));
-    expect(completed).toBe(false);
+    expect(completed).toBe(true);
+    const drain = auth.beforeApplicationShutdown();
     finish();
     await task;
+    await drain;
   });
 
   it('rejects unverified Microsoft data and never links accounts by email', async () => {
@@ -261,4 +267,249 @@ describe.skipIf(!url)('Authentication with isolated PostgreSQL tables', () => {
     });
     expect(setHeader).toHaveBeenCalledWith('Retry-After', expect.any(String));
   });
+  it('enforces the browser reading boundary through registration, restore, rotation and logout', async () => {
+    const module = await Test.createTestingModule({ imports: [AuthModule] })
+      .overrideProvider(DatabaseService)
+      .useValue(db)
+      .overrideProvider(MailService)
+      .useValue(mail)
+      .compile();
+    const app = module.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
+    await app.init();
+    try {
+      const agent = request
+        .agent(app.getHttpServer())
+        .set('X-Kicks-Client', 'web');
+      const path = '/auth/browser/history/jordan-1/en';
+      const credentials = {
+        email: 'reader@example.invalid',
+        password: secret(),
+      };
+      const registration = {
+        ...credentials,
+        name: 'Reader',
+        phone: '123',
+        privacyAccepted: true,
+      };
+      await agent.get(path).expect(401);
+      await agent
+        .post('/auth/register')
+        .send({ ...registration, role: 'admin' })
+        .expect(400);
+      await agent
+        .post('/auth/register')
+        .send({ ...registration, privacyAccepted: false })
+        .expect(400);
+      await agent.post('/auth/register').send(registration).expect(202);
+      await agent.post('/auth/browser/login').send(credentials).expect(403);
+      const verify = {
+        email: credentials.email,
+        code: codes.get('email_verification'),
+      };
+      await agent.post('/auth/otp/verify').send(verify).expect(200);
+      await agent.post('/auth/otp/verify').send(verify).expect(400);
+      await agent
+        .post('/auth/browser/login')
+        .send({ ...credentials, password: secret() })
+        .expect(401);
+      const login = await agent
+        .post('/auth/browser/login')
+        .send(credentials)
+        .expect(200);
+      expect(login.body).toEqual({
+        user: { name: 'Reader', role: 'customer', id: expect.any(String) },
+      });
+      const cookies = login.headers['set-cookie'] as unknown as string[];
+      expect(cookies.every((c) => c.includes('HttpOnly'))).toBe(true);
+      await agent
+        .post('/auth/browser/session')
+        .send({})
+        .expect(200, login.body);
+      await agent
+        .get(path)
+        .expect(200)
+        .expect(/Wings mark/);
+      await agent
+        .get('/auth/browser/history/jordan-1/fr')
+        .expect(200)
+        .expect(/Dessinée/);
+      await agent.get('/auth/browser/history/missing/en').expect(404);
+      await request(app.getHttpServer())
+        .post('/auth/browser/logout')
+        .expect(403);
+      const second = request
+        .agent(app.getHttpServer())
+        .set('X-Kicks-Client', 'web');
+      await second.post('/auth/browser/login').send(credentials).expect(202);
+      await second
+        .post('/auth/browser/verify')
+        .send({ email: credentials.email, code: codes.get('login') })
+        .expect(200);
+      await second.get(path).expect(200);
+      const oldSession = await tokens.verifyAccessToken(
+        decodeURIComponent(
+          cookies
+            .find((c) => c.startsWith('kicks_access='))!
+            .split(';')[0]
+            .slice('kicks_access='.length),
+        ),
+      );
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(Date.now() + 1000 * 3600);
+        await agent.get(path).expect(401);
+        await agent
+          .post('/auth/browser/session')
+          .send({})
+          .expect(200, login.body);
+        await agent.get(path).expect(200);
+        expect(
+          await sessions.findActiveUser(oldSession.sub, oldSession.sid),
+        ).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+      await agent.post('/auth/browser/logout').expect(204);
+      await agent.get(path).expect(401);
+      await request(app.getHttpServer())
+        .get(path)
+        .set('X-Kicks-Client', 'web')
+        .set(
+          'Cookie',
+          cookies.map((c) => c.split(';')[0]),
+        )
+        .expect(401);
+      await second.get(path).expect(200);
+      await sessions.revokeAllSessions(login.body.user.id);
+      await second.get(path).expect(401);
+    } finally {
+      await app.close();
+    }
+  }, 15000);
+  it('limits OTP attempts, cooldown, expiry and passwordless code reuse', async () => {
+    const email = 'codes@example.invalid';
+    await auth.register(email, undefined, context);
+    const code = codes.get('email_verification')!;
+    await auth.resendVerificationOtp(email);
+    expect(codes.get('email_verification')).toBe(code);
+    for (let i = 0; i < 5; i++)
+      await expect(
+        auth.verifyEmailOtp(
+          email,
+          code === '000000' ? '111111' : '000000',
+          context,
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      auth.verifyEmailOtp(email, code, context),
+    ).rejects.toMatchObject({ status: 400 });
+    await pool.query(
+      "UPDATE otp_challenges SET created_at=now()-interval '2 minutes' WHERE email=$1",
+      [email],
+    );
+    await auth.resendVerificationOtp(email);
+    await auth.verifyEmailOtp(email, codes.get('email_verification')!, context);
+    await auth.requestLoginOtp(email);
+    const login = codes.get('login')!;
+    await auth.loginWithOtp(email, login, context);
+    await expect(
+      auth.loginWithOtp(email, login, context),
+    ).rejects.toMatchObject({ status: 400 });
+    await auth.requestPasswordReset(email);
+    await pool.query(
+      "UPDATE otp_challenges SET created_at=now()-interval '12 minutes',expires_at=now()-interval '1 minute' WHERE email=$1",
+      [email],
+    );
+    await expect(
+      auth.resetPassword(email, codes.get('password_reset')!, secret()),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+  it('rejects replay and prevents cross-account revocation', async () => {
+    const email = 'rotate@example.invalid',
+      password = secret();
+    await auth.register(email, password, context);
+    await auth.verifyEmailOtp(email, codes.get('email_verification')!, context);
+    const first = await auth.login(email, password, context);
+    if (!('accessToken' in first)) throw Error();
+    const { sid, sub } = await tokens.verifyAccessToken(first.accessToken);
+    expect(await sessions.revokeSession(crypto.randomUUID(), sid)).toBe(false);
+    const results = await Promise.allSettled(
+      [1, 2].map(() =>
+        sessions.rotateRefreshToken(first.refreshToken, context),
+      ),
+    );
+    expect(results.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    expect(await sessions.listSessions(sub)).toHaveLength(0);
+  });
+
+  it('invalidates undelivered codes and expires pending registrations', async () => {
+    const email = 'failed@example.invalid';
+    vi.spyOn(mail, 'sendOtp').mockRejectedValueOnce(Error('offline'));
+    await auth.register(email, undefined, context);
+    await auth.beforeApplicationShutdown();
+    expect(
+      (
+        await pool.query(
+          'SELECT invalidated_at FROM otp_challenges WHERE email=$1',
+          [email],
+        )
+      ).rows[0].invalidated_at,
+    ).toBeTruthy();
+    await pool.query(
+      "UPDATE users SET created_at=now()-interval '25 hours' WHERE email=$1",
+      [email],
+    );
+    await expect(
+      auth.verifyEmailOtp(email, '000000', context),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(
+      (await pool.query('SELECT id FROM users WHERE email=$1', [email]))
+        .rowCount,
+    ).toBe(0);
+  });
+  it.each(['google', 'github'] as const)(
+    'checks verified %s identity and device on refresh',
+    async (provider) => {
+      const oauth = new OAuthService(db, tokens, sessions);
+      vi.stubEnv(provider.toUpperCase() + '_CLIENT_ID', 'test');
+      vi.stubEnv(provider.toUpperCase() + '_CLIENT_SECRET', secret());
+      const callback = async (verified: boolean) => {
+        const email = provider + '@example.invalid';
+        const responses = vi
+          .fn()
+          .mockResolvedValueOnce(Response.json({ access_token: 'test' }));
+        if (provider === 'google')
+          responses.mockResolvedValueOnce(
+            Response.json({ sub: 'subject', email, email_verified: verified }),
+          );
+        else
+          responses
+            .mockResolvedValueOnce(Response.json({ id: 42 }))
+            .mockResolvedValueOnce(
+              Response.json([{ email, verified, primary: true }]),
+            );
+        vi.stubGlobal('fetch', responses);
+        const { state } = oauth.buildAuthorizationUrl(provider, 'UTC');
+        return oauth.handleCallback(provider, 'code', state, context);
+      };
+      await expect(callback(false)).rejects.toMatchObject({ status: 400 });
+      const pair = await callback(true);
+      await expect(
+        sessions.rotateRefreshToken(pair.refreshToken, {
+          ...context,
+          deviceToken: newDeviceToken(),
+        }),
+      ).rejects.toMatchObject({ status: 401 });
+      await expect(
+        sessions.rotateRefreshToken(pair.refreshToken, context),
+      ).resolves.toHaveProperty('accessToken');
+    },
+  );
 });
