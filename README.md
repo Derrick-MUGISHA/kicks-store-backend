@@ -1,8 +1,12 @@
-# Kicks Backend Server
+# Kick’s shoe archive API
 
-Kicks Backend Server is the API for the Kicks online store. Built with
-NestJS, TypeScript and PostgreSQL, the project is in active development,
-with an initial focus on the product catalog and customer authentication.
+NestJS and PostgreSQL serve the footwear catalog, translated previews, verified reader accounts, saved stories and editorial tools. A guest can browse the archive. Signing in unlocks the complete text of each history.
 
-[Explore the API in Swagger UI](http://127.0.0.1:3000/docs) when the server
-is running locally.
+- [Setup and authentication](docs/authentication.md)
+- [Archive API, event definitions and publishing workflow](docs/archive.md)
+- [Local Swagger UI](http://127.0.0.1:3000/docs) and [OpenAPI JSON](http://127.0.0.1:3000/docs-json)
+- [Bearer client example](examples/browser-auth.mjs)
+
+Run `pnpm db:init` against a local PostgreSQL database before starting the service. It creates the schema and inserts missing starter stories without overwriting edits. For a hosted deployment, apply the reviewed schema and seed with a database migration tool. Do not expose database credentials or signing keys to Vue.
+
+Run `pnpm lint`, `pnpm build` and `pnpm test`. Set `AUTH_TEST_DATABASE_URL` to a dedicated local PostgreSQL URL and run `pnpm test:e2e`. Database tests skip without this variable. CI supplies an isolated PostgreSQL service.
